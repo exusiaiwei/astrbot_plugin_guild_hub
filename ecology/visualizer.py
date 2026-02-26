@@ -14,7 +14,6 @@
 import io
 import os
 import asyncio
-import tempfile
 from typing import Optional
 
 import aiohttp
@@ -22,28 +21,35 @@ import matplotlib
 
 matplotlib.use("Agg")  # 非交互式后端
 
+import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import networkx as nx
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 from matplotlib.offsetbox import OffsetImage, AnnotationBbox
 
 from astrbot.api import logger
 from ..data.database import GuildHubDB, DATA_DIR
 from ..utils.helpers import get_avatar_url, truncate_name
 
-# ── 全局样式配置 ──
-# 使用系统中可能存在的中文字体
-_CN_FONTS = [
-    "WenQuanYi Micro Hei",
-    "Noto Sans CJK SC",
-    "Source Han Sans SC",
-    "SimHei",
-    "Microsoft YaHei",
-    "PingFang SC",
-    "DejaVu Sans",
+# ── 字体配置 ──
+# 字体缓存目录和路径
+FONT_DIR = os.path.join(DATA_DIR, "fonts")
+FONT_PATH = os.path.join(FONT_DIR, "NotoSansSC-Regular.ttf")
+
+# Noto Sans SC 下载地址（按优先级尝试多个源）
+_FONT_URLS = [
+    # Google Fonts 官方 GitHub（最权威）
+    "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
+    # jsDelivr CDN 加速
+    "https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
+    # 备用：思源黑体 GitHub release
+    "https://github.com/adobe-fonts/source-han-sans/raw/release/SubsetOTF/SC/SourceHanSansSC-Regular.otf",
 ]
+
+# 字体初始化状态
+_font_ready = False
 
 # 学术风格配色
 COLORS = {
@@ -62,21 +68,118 @@ COLORS = {
 OUTPUT_DIR = os.path.join(DATA_DIR, "output")
 
 
-def _setup_font():
-    """设置 matplotlib 中文字体"""
-    for font_name in _CN_FONTS:
-        try:
-            matplotlib.rcParams["font.family"] = [font_name, "sans-serif"]
+def _try_system_fonts() -> bool:
+    """尝试使用系统已有的中文字体，成功返回 True"""
+    candidates = [
+        "WenQuanYi Micro Hei",
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "SimHei",
+        "Microsoft YaHei",
+        "PingFang SC",
+    ]
+    available = {f.name for f in fm.fontManager.ttflist}
+    for name in candidates:
+        if name in available:
+            matplotlib.rcParams["font.family"] = [name, "sans-serif"]
             matplotlib.rcParams["axes.unicode_minus"] = False
+            logger.info(f"使用系统中文字体: {name}")
+            return True
+    return False
+
+
+def _register_local_font() -> bool:
+    """注册已下载的本地字体文件，成功返回 True"""
+    # 检查多种可能的文件名
+    for ext in (".ttf", ".otf"):
+        path = os.path.join(FONT_DIR, f"NotoSansSC-Regular{ext}")
+        if os.path.exists(path) and os.path.getsize(path) > 10000:
+            try:
+                fm.fontManager.addfont(path)
+                font_name = fm.FontProperties(fname=path).get_name()
+                matplotlib.rcParams["font.family"] = [font_name, "sans-serif"]
+                matplotlib.rcParams["axes.unicode_minus"] = False
+                logger.info(f"使用下载的中文字体: {font_name} ({path})")
+                return True
+            except Exception as e:
+                logger.warning(f"注册字体文件失败 {path}: {e}")
+    return False
+
+
+async def _download_font() -> bool:
+    """从多个源尝试下载中文字体，成功返回 True"""
+    os.makedirs(FONT_DIR, exist_ok=True)
+
+    for url in _FONT_URLS:
+        try:
+            logger.info(f"正在下载中文字体: {url}")
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=60)
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.read()
+                        if len(data) < 10000:
+                            logger.warning(f"字体文件过小 ({len(data)} bytes)，跳过")
+                            continue
+
+                        # 根据实际内容类型决定扩展名
+                        ext = ".otf" if url.endswith(".otf") else ".ttf"
+                        save_path = os.path.join(
+                            FONT_DIR, f"NotoSansSC-Regular{ext}"
+                        )
+                        with open(save_path, "wb") as f:
+                            f.write(data)
+                        logger.info(
+                            f"字体下载完成: {save_path} "
+                            f"({len(data) / 1024 / 1024:.1f} MB)"
+                        )
+                        return True
+                    else:
+                        logger.warning(f"字体下载失败 HTTP {resp.status}: {url}")
+        except Exception as e:
+            logger.warning(f"字体下载异常 {url}: {e}")
+
+    logger.error("所有字体下载源均失败")
+    return False
+
+
+async def ensure_chinese_font():
+    """
+    确保中文字体可用，按以下优先级：
+    1. 系统已安装的中文字体
+    2. 之前下载并缓存在 data 目录的字体
+    3. 从网络下载字体并缓存
+    4. 回退到 sans-serif（中文会显示方块）
+    """
+    global _font_ready
+    if _font_ready:
+        return
+
+    # 1. 尝试系统字体
+    if _try_system_fonts():
+        _font_ready = True
+        return
+
+    # 2. 尝试已缓存的字体
+    if _register_local_font():
+        _font_ready = True
+        return
+
+    # 3. 下载字体
+    if await _download_font():
+        if _register_local_font():
+            _font_ready = True
             return
-        except Exception:
-            continue
-    # 使用 sans-serif 备选
+
+    # 4. 回退
+    logger.warning(
+        "未能加载中文字体，图表中的中文可能显示为方块。"
+        "可手动将中文 .ttf 或 .otf 字体放入: " + FONT_DIR
+    )
     matplotlib.rcParams["font.family"] = ["sans-serif"]
     matplotlib.rcParams["axes.unicode_minus"] = False
-
-
-_setup_font()
+    _font_ready = True
 
 
 class Visualizer:
@@ -85,6 +188,13 @@ class Visualizer:
     def __init__(self, db: GuildHubDB):
         self.db = db
         os.makedirs(OUTPUT_DIR, exist_ok=True)
+        self._font_initialized = False
+
+    async def _ensure_font(self):
+        """确保字体已初始化（懒加载，只执行一次）"""
+        if not self._font_initialized:
+            await ensure_chinese_font()
+            self._font_initialized = True
 
     # ═══════════════════════════════════════════
     # 社交网络图
@@ -111,6 +221,8 @@ class Visualizer:
         """
         if graph.number_of_nodes() < 2:
             return None
+
+        await self._ensure_font()
 
         try:
             # 1. 获取所有节点的头像
@@ -379,6 +491,8 @@ class Visualizer:
         Returns:
             生成的图片路径
         """
+        await self._ensure_font()
+
         try:
             data = np.array(matrix)
 
@@ -489,6 +603,8 @@ class Visualizer:
             metric: 指标名 (pagerank, in_degree, betweenness)
             top_n: 显示前 N 名
         """
+        await self._ensure_font()
+
         try:
             name_map = analysis.get("name_map", {})
             metric_data = analysis.get(metric, {})
