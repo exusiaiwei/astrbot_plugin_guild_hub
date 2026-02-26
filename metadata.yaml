@@ -1,7 +1,7 @@
 name: astrbot_plugin_guild_hub
 display_name: Guild Hub · 群生态
 desc: 群社交网络分析与互动中心。基于社会网络分析(SNA)方法，提供群社交关系图谱、活跃热力图、网络特征分析等研究级群生态洞察，兼具游戏约战等群互动功能。
-version: v0.1.0
+version: v0.1.1
 author: exusiai
 repo: https://github.com/exusiai/astrbot_plugin_guild_hub
 support_platforms:

@@ -26,7 +26,7 @@ from .vote.manager import VoteManager
     "astrbot_plugin_guild_hub",
     "exusiai",
     "群社交网络分析与互动中心",
-    "0.1.0",
+    "0.1.1",
     "https://github.com/exusiai/astrbot_plugin_guild_hub",
 )
 class GuildHubPlugin(Star):
