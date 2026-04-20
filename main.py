@@ -11,6 +11,7 @@ import asyncio
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 from astrbot.api import logger
+from astrbot.api.message_components import At
 from astrbot.core.star.filter.event_message_type import EventMessageType
 
 from .data.database import GuildHubDB
@@ -27,7 +28,7 @@ from .punish.flow_breaker import FlowBreaker
     "astrbot_plugin_guild_hub",
     "exusiai",
     "群社交网络分析与互动中心",
-    "0.1.1",
+    "0.2.0",
     "https://github.com/exusiai/astrbot_plugin_guild_hub",
 )
 class GuildHubPlugin(Star):
@@ -287,16 +288,9 @@ class GuildHubPlugin(Star):
             yield event.plain_result("此命令仅在群聊中可用")
             return
 
-        # 检查是否@了某人，如果是则查看被@者的画像
-        target_id = str(event.get_sender_id())
-        messages = event.get_messages()
-        for comp in messages:
-            comp_type = getattr(comp, "type", None)
-            if comp_type and str(comp_type).lower() == "at":
-                qq = getattr(comp, "qq", None)
-                if qq:
-                    target_id = str(qq)
-                    break
+        target_id = self._extract_at_target(event) or str(
+            event.get_sender_id()
+        )
 
         profile = await self.activity.get_user_profile(
             group_id, target_id, days
@@ -312,12 +306,9 @@ class GuildHubPlugin(Star):
 
     def _extract_at_target(self, event: AstrMessageEvent) -> str | None:
         """从消息中提取 @ 的目标用户 ID"""
-        for comp in event.get_messages():
-            comp_type = getattr(comp, "type", None)
-            if comp_type and str(comp_type).lower() == "at":
-                qq = getattr(comp, "qq", None)
-                if qq:
-                    return str(qq)
+        for comp in event.message_obj.message:
+            if isinstance(comp, At) and comp.qq:
+                return str(comp.qq)
         return None
 
     @filter.command("盯梢", desc="盯上一个人，随机打断其发言心流")

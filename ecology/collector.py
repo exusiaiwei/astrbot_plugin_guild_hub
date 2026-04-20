@@ -9,6 +9,7 @@
 这些数据是后续所有社交网络分析和活跃度分析的基础。
 """
 from astrbot.api import logger
+from astrbot.api.message_components import At
 
 
 class MessageCollector:
@@ -56,17 +57,14 @@ class MessageCollector:
     ) -> None:
         """从消息链中提取 @ 关系"""
         try:
-            messages = event.get_messages()
-            for comp in messages:
-                # 检查是否为 At 类型的消息段
-                comp_type = getattr(comp, "type", None)
-                if comp_type and str(comp_type).lower() in ("at",):
-                    qq = getattr(comp, "qq", None)
-                    if qq and str(qq) != from_user:
+            for comp in event.message_obj.message:
+                if isinstance(comp, At) and comp.qq:
+                    to_user = str(comp.qq)
+                    if to_user != from_user:
                         await self.db.log_interaction(
                             group_id=group_id,
                             from_user=from_user,
-                            to_user=str(qq),
+                            to_user=to_user,
                             interaction_type="at",
                         )
         except Exception as e:
