@@ -104,6 +104,15 @@ class GuildHubDB:
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (group_id, user_id)
             );
+
+            -- 打断心流：盯梢目标
+            CREATE TABLE IF NOT EXISTS mute_targets (
+                group_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                added_by TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (group_id, user_id)
+            );
         """)
         await self.db.commit()
 
@@ -366,6 +375,51 @@ class GuildHubDB:
         )
         rows = await cursor.fetchall()
         return [row[0] for row in rows]
+
+    # ──────── 打断心流（盯梢） ────────
+
+    async def add_mute_target(
+        self, group_id: str, user_id: str, added_by: str
+    ) -> bool:
+        try:
+            now = int(time.time())
+            await self.db.execute(
+                "INSERT INTO mute_targets (group_id, user_id, added_by, added_at) "
+                "VALUES (?, ?, ?, ?)",
+                (group_id, user_id, added_by, now),
+            )
+            await self.db.commit()
+            return True
+        except aiosqlite.IntegrityError:
+            return False
+
+    async def remove_mute_target(
+        self, group_id: str, user_id: str
+    ) -> bool:
+        cursor = await self.db.execute(
+            "DELETE FROM mute_targets WHERE group_id = ? AND user_id = ?",
+            (group_id, user_id),
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+    async def get_mute_targets(self, group_id: str) -> list[dict]:
+        cursor = await self.db.execute(
+            "SELECT user_id, added_by, added_at FROM mute_targets WHERE group_id = ?",
+            (group_id,),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {"user_id": row[0], "added_by": row[1], "added_at": row[2]}
+            for row in rows
+        ]
+
+    async def is_mute_target(self, group_id: str, user_id: str) -> bool:
+        cursor = await self.db.execute(
+            "SELECT 1 FROM mute_targets WHERE group_id = ? AND user_id = ?",
+            (group_id, user_id),
+        )
+        return await cursor.fetchone() is not None
 
     # ──────── 投票 ────────
 

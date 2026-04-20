@@ -20,6 +20,7 @@ from .ecology.network import NetworkAnalyzer
 from .ecology.activity import ActivityAnalyzer
 from .ecology.visualizer import Visualizer
 from .vote.manager import VoteManager
+from .punish.flow_breaker import FlowBreaker
 
 
 @register(
@@ -42,6 +43,7 @@ class GuildHubPlugin(Star):
         self.activity = ActivityAnalyzer(self.db)
         self.visualizer = Visualizer(self.db)
         self.vote_mgr = VoteManager(self.db)
+        self.flow_breaker = FlowBreaker(self.db)
 
     async def initialize(self):
         """插件初始化"""
@@ -55,9 +57,9 @@ class GuildHubPlugin(Star):
     @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
     @filter.event_message_type(EventMessageType.GROUP_MESSAGE)
     async def on_group_message(self, event: AstrMessageEvent):
-        """静默采集群消息数据，不产生任何回复"""
+        """静默采集群消息数据，并检查打断心流目标"""
         await self.collector.collect(event)
-        # 不 yield 任何内容，不干扰消息传播
+        await self.flow_breaker.on_message(event)
 
     # ═══════════════════════════════════════════
     # 🎮 游戏约战指令
@@ -305,6 +307,88 @@ class GuildHubPlugin(Star):
             yield event.plain_result("暂无足够的数据")
 
     # ═══════════════════════════════════════════
+    # 🎯 打断心流（盯梢）指令
+    # ═══════════════════════════════════════════
+
+    def _extract_at_target(self, event: AstrMessageEvent) -> str | None:
+        """从消息中提取 @ 的目标用户 ID"""
+        for comp in event.get_messages():
+            comp_type = getattr(comp, "type", None)
+            if comp_type and str(comp_type).lower() == "at":
+                qq = getattr(comp, "qq", None)
+                if qq:
+                    return str(qq)
+        return None
+
+    @filter.command("盯梢", desc="盯上一个人，随机打断其发言心流")
+    async def cmd_add_target(self, event: AstrMessageEvent):
+        """盯梢 @某人 — 在其发言随机条数后禁言一小会儿"""
+        group_id = event.get_group_id()
+        if not group_id:
+            yield event.plain_result("此命令仅在群聊中可用")
+            return
+
+        target_id = self._extract_at_target(event)
+        if not target_id:
+            yield event.plain_result("用法：/盯梢 @某人")
+            return
+
+        sender_id = str(event.get_sender_id())
+        if target_id == sender_id:
+            yield event.plain_result("不能盯梢自己哦")
+            return
+
+        success = await self.flow_breaker.add_target(
+            group_id, target_id, sender_id
+        )
+        if success:
+            name = await self.db.get_user_name(group_id, target_id)
+            yield event.plain_result(
+                f"已盯上 {name}，将在随机时机打断其心流"
+            )
+        else:
+            yield event.plain_result("该目标已在盯梢列表中")
+
+    @filter.command("取消盯梢", desc="放过一个人")
+    async def cmd_remove_target(self, event: AstrMessageEvent):
+        """取消盯梢 @某人 — 放过该目标"""
+        group_id = event.get_group_id()
+        if not group_id:
+            yield event.plain_result("此命令仅在群聊中可用")
+            return
+
+        target_id = self._extract_at_target(event)
+        if not target_id:
+            yield event.plain_result("用法：/取消盯梢 @某人")
+            return
+
+        success = await self.flow_breaker.remove_target(group_id, target_id)
+        if success:
+            name = await self.db.get_user_name(group_id, target_id)
+            yield event.plain_result(f"已放过 {name}")
+        else:
+            yield event.plain_result("该用户不在盯梢列表中")
+
+    @filter.command("盯梢列表", desc="查看当前群所有盯梢目标")
+    async def cmd_list_targets(self, event: AstrMessageEvent):
+        """查看本群所有被盯梢的目标"""
+        group_id = event.get_group_id()
+        if not group_id:
+            yield event.plain_result("此命令仅在群聊中可用")
+            return
+
+        targets = await self.flow_breaker.get_targets(group_id)
+        if not targets:
+            yield event.plain_result("当前没有盯梢目标")
+            return
+
+        lines = ["═══ 盯梢列表 ═══"]
+        for t in targets:
+            name = await self.db.get_user_name(group_id, t["user_id"])
+            lines.append(f"  · {name} ({t['user_id']})")
+        yield event.plain_result("\n".join(lines))
+
+    # ═══════════════════════════════════════════
     # 🗳️ 投票指令
     # ═══════════════════════════════════════════
 
@@ -388,6 +472,11 @@ class GuildHubPlugin(Star):
   /群报告 [天数]       群活跃度报告
   /活跃排行 [天数]     发言量排行
   /成员画像 [@]        个人行为画像
+
+🎯 打断心流
+  /盯梢 @某人          盯上目标，随机打断心流
+  /取消盯梢 @某人      放过目标
+  /盯梢列表            查看盯梢名单
 
 🗳️ 群投票
   /发起投票 <内容> [分钟]
